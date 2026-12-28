@@ -15,7 +15,7 @@ describe('router', () => {
   })
 
   it.each([
-    ['/auth/login', 'Entrar'],
+    ['/auth/login', 'Inicia sesión'],
     ['/library', 'Mi biblioteca'],
     ['/catalogue', 'Catálogo'],
     ['/buddy-reads', 'Lecturas conjuntas'],

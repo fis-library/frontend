@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, SESSION_EXPIRED_EVENT, api } from './client'
+import { ApiError, SESSION_EXPIRED_EVENT, api, request } from './client'
 
 const json = (status: number, body: unknown) =>
   new Response(body === null ? null : JSON.stringify(body), { status })
@@ -105,6 +105,58 @@ describe('cliente HTTP', () => {
 
     const refreshCalls = fetchMock.mock.calls.filter(([url]) => url.endsWith('/authentication/refresh'))
     expect(refreshCalls).toHaveLength(1)
+  })
+
+  it.each([
+    ['no hay red', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['Auth falla', () => Promise.resolve(json(503, { code: 'UNAVAILABLE', message: '' }))],
+  ])('si %s al renovar, conserva la sesión', async (_, refreshResponse) => {
+    localStorage.setItem('buks.accessToken', 'caducado')
+    localStorage.setItem('buks.refreshToken', 'bueno')
+    vi.stubGlobal('fetch', vi.fn((url: string) =>
+      url.endsWith('/authentication/refresh') ? refreshResponse() : Promise.resolve(json(401, null)),
+    ))
+    const onExpired = vi.fn()
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired)
+
+    await expect(api.get('/library/books')).rejects.toThrow()
+    expect(localStorage.getItem('buks.refreshToken')).toBe('bueno')
+    expect(onExpired).not.toHaveBeenCalled()
+    window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired)
+  })
+
+  it.each([
+    ['otra pestaña ya ha renovado, usa su token', 'de-otra-pestaña', 2],
+    ['se cierra la sesión mientras tanto, no la recupera', null, 1],
+  ])('si %s', async (_, current, calls) => {
+    localStorage.setItem('buks.accessToken', 'caducado')
+    localStorage.setItem('buks.refreshToken', 'viejo-refresh')
+    let sent = 0
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/authentication/refresh')) {
+        if (current) localStorage.setItem('buks.refreshToken', current)
+        else localStorage.clear()
+        return Promise.resolve(json(200, tokenPair))
+      }
+      sent += 1
+      return Promise.resolve(json(401, null))
+    }))
+
+    await expect(api.get('/library/books')).rejects.toMatchObject({ status: 401 })
+    expect(localStorage.getItem('buks.refreshToken')).toBe(current)
+    expect(sent).toBe(calls)
+  })
+
+  it('con auth: false no envía el token ni renueva ante un 401', async () => {
+    localStorage.setItem('buks.accessToken', 'abc')
+    localStorage.setItem('buks.refreshToken', 'bueno')
+    const fetchMock = mockFetch(401, { code: 'INVALID_CREDENTIALS', message: 'Contraseña incorrecta' })
+
+    const error = await request('/authentication/login', { method: 'POST', auth: false }).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 'INVALID_CREDENTIALS' })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined()
+    expect(localStorage.getItem('buks.refreshToken')).toBe('bueno')
   })
 
   it('sin refresh token no intenta renovar', async () => {

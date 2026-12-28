@@ -6,8 +6,9 @@ import { clearSession, getAccessToken, getRefreshToken, setSession, type TokenPa
  * `/<micro>/...`, por ejemplo `/library/books`.
  *
  * Ante un 401, si hay refresh token, pide uno nuevo a Auth (`POST /authentication/refresh`)
- * y repite la petición una vez. Si la renovación falla, borra la sesión y emite el evento
- * `buks:session-expired` en `window` para que la app lleve al login.
+ * y repite la petición una vez. Si Auth lo rechaza, borra la sesión y emite el evento
+ * `buks:session-expired` en `window`, con el que `AuthProvider` lleva al login. Si Auth no responde,
+ * la sesión se conserva y falla solo la petición.
  */
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
 const REFRESH_PATH = '/authentication/refresh'
@@ -50,6 +51,11 @@ export interface RequestOptions {
   query?: Query
   body?: unknown
   signal?: AbortSignal
+  /**
+   * `false` en las llamadas que no llevan token (registro, login, logout): un 401 suyo no significa que
+   * la sesión haya caducado. Por defecto, `true`.
+   */
+  auth?: boolean
 }
 
 function buildUrl(path: string, query?: Query): string {
@@ -73,7 +79,7 @@ function send(path: string, options: RequestOptions): Promise<Response> {
     Accept: 'application/json',
     'X-Request-ID': crypto.randomUUID(),
   }
-  const token = getAccessToken()
+  const token = options.auth === false ? null : getAccessToken()
   if (token) headers.Authorization = `Bearer ${token}`
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
 
@@ -85,30 +91,32 @@ function send(path: string, options: RequestOptions): Promise<Response> {
   })
 }
 
+/** Cambia el refresh token por un par nuevo. Devuelve si queda una sesión con la que repetir la petición. */
+async function renewSession(): Promise<boolean> {
+  const refreshToken = getRefreshToken()
+  if (!refreshToken) return false
+
+  const response = await send(REFRESH_PATH, { method: 'POST', body: { refreshToken }, auth: false })
+
+  // Mientras tanto otra pestaña ha renovado el token o se ha cerrado la sesión: manda lo que haya ahora.
+  const current = getRefreshToken()
+  if (current !== refreshToken) return current !== null
+
+  if (response.status === 401) {
+    clearSession()
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+    return false
+  }
+  if (!response.ok) throw await toApiError(response)
+  setSession((await response.json()) as TokenPair)
+  return true
+}
+
 /** Renovación en curso: si llegan varios 401 a la vez, todos esperan a la misma. */
 let refreshing: Promise<boolean> | null = null
 
 function refreshSession(): Promise<boolean> {
-  refreshing ??= (async () => {
-    const refreshToken = getRefreshToken()
-    if (!refreshToken) return false
-    try {
-      const response = await fetch(buildUrl(REFRESH_PATH), {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'X-Request-ID': crypto.randomUUID(),
-        },
-        body: JSON.stringify({ refreshToken }),
-      })
-      if (!response.ok) return false
-      setSession((await response.json()) as TokenPair)
-      return true
-    } catch {
-      return false
-    }
-  })().finally(() => {
+  refreshing ??= renewSession().finally(() => {
     refreshing = null
   })
   return refreshing
@@ -117,13 +125,8 @@ function refreshSession(): Promise<boolean> {
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   let response = await send(path, options)
 
-  if (response.status === 401 && getRefreshToken()) {
-    if (await refreshSession()) {
-      response = await send(path, options)
-    } else {
-      clearSession()
-      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
-    }
+  if (response.status === 401 && options.auth !== false && (await refreshSession())) {
+    response = await send(path, options)
   }
 
   if (!response.ok) throw await toApiError(response)
