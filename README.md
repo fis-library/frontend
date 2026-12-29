@@ -28,7 +28,7 @@ src/
   app/              Router, layout (barra común), portada y 404
   shared/
     api/client.ts   Cliente HTTP común: prefijo /api/v1, token, X-Request-ID, errores {code,message}, renovación en 401
-    auth/           Sesión: access y refresh token (o "Bearer dummy-<userId>" mientras no haya Auth)
+    auth/           Sesión del usuario: useAuth() y los tokens
     components/     Componentes que usa más de un grupo
   groups/
     g1/ … g5/       Código de cada grupo: routes.tsx, pages/, components/, api.ts
@@ -48,10 +48,23 @@ import { api, type Page } from '../../shared/api/client'
 const books = await api.get<Page<Book>>('/library/books', { limit: 20, offset: 0 })
 ```
 
-Todas las llamadas van al gateway: `/api/v1/<micro>/...`. Los errores llegan como `ApiError` con `status`, `code` y `message`. Ante un 401, el cliente renueva el token con `POST /api/v1/authentication/refresh` (contrato de G1 en `docs/openapi/authentication.yaml`) y repite la petición una vez; si no puede, borra la sesión y emite `buks:session-expired`.
+Todas las llamadas van al gateway: `/api/v1/<micro>/...`. Los errores llegan como `ApiError` con `status`, `code` y `message`. Ante un 401, el cliente renueva el token con `POST /api/v1/authentication/refresh` (contrato de G1 en `docs/openapi/authentication.yaml`) y repite la petición una vez. Si Auth lo rechaza, la sesión ha caducado: se borra y se va al login.
+
+## Cómo saber quién ha entrado
+
+```tsx
+import { useAuth } from '../../shared/auth/useAuth'
+
+const { user, logout } = useAuth() // user: { id, username, roles }, o null si no ha entrado nadie
+```
+
+- `user` sirve para decidir qué se muestra. Los permisos los comprueba cada micro.
+- No hay páginas bloqueadas: si una vuestra necesita sesión, mirad `user` y llevad a `/auth/login`.
+- Para probar sin entrar está `VITE_DUMMY_USER_ID`: las peticiones llevan `Bearer dummy-<id>`, pero `user` es `null`.
+  Al entrar se usa el token real.
 
 ## Pendiente
 
-- Llevar al login cuando se emita `buks:session-expired` (cuando G1 tenga sus pantallas).
+- Lo que falta en las pantallas de cuenta, y en qué issue llega: [src/groups/g1/README.md](src/groups/g1/README.md).
 - Integración de SPACE (05/01).
 - `Dockerfile` (con la plantilla del bloque 1).

@@ -1,4 +1,5 @@
 import type { RouteObject } from 'react-router'
+import { AuthProvider } from '../shared/auth/AuthProvider'
 import { Layout } from './Layout'
 import { HomePage } from './HomePage'
 import { NotFoundPage } from './NotFoundPage'
@@ -15,7 +16,11 @@ import { g5Routes } from '../groups/g5/routes'
 export const routes: RouteObject[] = [
   {
     path: '/',
-    element: <Layout />,
+    element: (
+      <AuthProvider>
+        <Layout />
+      </AuthProvider>
+    ),
     children: [
       { index: true, element: <HomePage /> },
       ...g1Routes,
